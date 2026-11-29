@@ -244,4 +244,57 @@ describe('startup queue', () => {
     assert.deepEqual(addon.sent, ['one\r'])
     assert.equal(queue.running, false)
   })
+
+  // A fresh prompt is what makes the shell re-emit `OSC 633 ;P Cwd=`, so the
+  // file manager can follow the terminal without waiting for the next command.
+  // The enter is safe only once the injection was confirmed, and only when the
+  // user has not already typed something (upstream #4791).
+  test('a confirmed idle prompt gets a bare enter to refresh the cwd', async () => {
+    const { StartupQueue } = await loadModule()
+    const addon = makeAddon({})
+    const host = makeHost(addon, { isSsh: true, sftpPathFollowSsh: true })
+    const queue = new StartupQueue(host, {
+      detectRemoteShell: () => Promise.resolve('sh')
+    })
+
+    queue.enqueueShellIntegration(true)
+    await tick(30)
+
+    assert.equal(queue.shellInjected, true)
+    assert.equal(addon.sent.length, 2)
+    assert.equal(addon.sent[1], '\r')
+  })
+
+  test('an unconfirmed injection never sends the bare enter', async () => {
+    // A bastion login menu swallows the script: nothing was injected, so an
+    // enter would just execute whatever the menu has on its input line.
+    const { StartupQueue } = await loadModule()
+    const addon = makeAddon({ detectIntegration: false })
+    const host = makeHost(addon, { isSsh: true, sftpPathFollowSsh: true })
+    const queue = new StartupQueue(host, {
+      detectRemoteShell: () => Promise.resolve('sh')
+    })
+
+    queue.enqueueShellIntegration(true)
+    await tick(30)
+
+    assert.equal(queue.shellInjected, false)
+    assert.equal(addon.sent.length, 1)
+  })
+
+  test('a line the user is already editing is left alone', async () => {
+    const { StartupQueue } = await loadModule()
+    const addon = makeAddon({})
+    addon._lineHasUnsubmittedInput = () => true
+    const host = makeHost(addon, { isSsh: true, sftpPathFollowSsh: true })
+    const queue = new StartupQueue(host, {
+      detectRemoteShell: () => Promise.resolve('sh')
+    })
+
+    queue.enqueueShellIntegration(true)
+    await tick(30)
+
+    assert.deepEqual(addon.sent, [])
+    assert.equal(queue.shellInjected, false)
+  })
 })

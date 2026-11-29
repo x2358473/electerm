@@ -64,6 +64,9 @@ export default class Sftp extends Component {
       ready: false
     }
     this.retryCount = 0
+    // 请求序号：丢弃过期（被新请求超越）的 remoteList 结果，
+    // 避免慢返回的 home 回落覆盖终端跟随到的真实目录
+    this.remoteListSeq = 0
   }
 
   componentDidMount () {
@@ -813,6 +816,7 @@ export default class Sftp extends Component {
   ) => {
     const { tab, sessionOptions } = this.props
     const { username, startDirectory } = tab
+    const seq = ++this.remoteListSeq
     let remotePath
     const noPathInit = remotePathReal || this.state.remotePath
     if (noPathInit) {
@@ -890,10 +894,26 @@ export default class Sftp extends Component {
             }
           }
           remotePath = await this.getPwd(username)
+          // 终端 cwd 可能在等待或握手期间才到达，取到列表前再校正一次，
+          // 避免已经算出的 home 回落把终端真实目录覆盖掉
+          if (
+            this.props.sftpPathFollowSsh &&
+            this.props.cwd &&
+            this.props.cwd !== remotePath
+          ) {
+            remotePath = this.props.cwd
+          }
         }
       }
 
       const remote = await this.sftpList(sftp, remotePath)
+      if (seq !== this.remoteListSeq) {
+        // 已被更新的请求超越：丢弃本次结果，别让旧目录/旧列表覆盖新的
+        if (sftp && sftp !== this.sftp) {
+          sftp.destroy()
+        }
+        return
+      }
       this.sftp = sftp
       const update = {
         remote,
@@ -934,6 +954,9 @@ export default class Sftp extends Component {
         }
       })
     } catch (e) {
+      if (seq !== this.remoteListSeq) {
+        return
+      }
       if (
         !retried &&
         this.sftp &&
@@ -1108,6 +1131,8 @@ export default class Sftp extends Component {
   }
 
   handleReloadRemoteSftp = async () => {
+    // 作废所有在途的 remoteList，避免旧通道的结果回写（如 home 回落）
+    this.remoteListSeq++
     if (this.sftp) {
       this.sftp.destroy()
       this.sftp = null
@@ -1169,7 +1194,7 @@ export default class Sftp extends Component {
   onGoto = async (type, e) => {
     e && e.preventDefault()
     if (type === typeMap.remote && !this.sftp) {
-      return this.initData(true)
+      return this.initData(this.terminalId, this.port)
     }
     const n = `${type}Path`
     const nt = n + 'Temp'

@@ -28,6 +28,9 @@ const base = {
   version: pack.version,
   isDev: !isProd,
   siteName: pack.name,
+  // Private fork: the upgrade check is disabled in dev as well, so the
+  // "update available" popup never shows up during development.
+  disableUpgradeCheck: true,
   defaultAIPreset
 }
 

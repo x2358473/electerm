@@ -33,6 +33,9 @@ const data = {
   version: pack.version,
   siteName: pack.name,
   isDev: false,
+  // This is a private fork, not an official release: never check the upstream
+  // version nor offer to install it (it would overwrite the local patches).
+  disableUpgradeCheck: true,
   defaultAIPreset,
   // The entry bundle statically imports ~190 chunks. index.html is built here
   // rather than by Vite, so Vite's automatic modulepreload injection never ran

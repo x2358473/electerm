@@ -212,7 +212,7 @@ export class StartupQueue {
         // A fresh prompt makes the shell emit OSC 633 ;P Cwd= right away, so
         // the file manager picks the current path up without waiting for the
         // user's next command.
-        if (sendEnter && this.addon) {
+        if (sendEnter && this.shellInjected && this.addon && !this.addon._lineHasUnsubmittedInput?.()) {
           this.addon._sendData('\r')
         }
       }
@@ -436,6 +436,11 @@ export class StartupQueue {
       // Wait for initial data (prompt/banner) to arrive before injecting
       addon.onInitialData(() => {
         if (done || this.addon !== addon || addon.disposed) {
+          return finish()
+        }
+        // Never type the injection command into a line the user is already
+        // editing: a fresh SSH prompt can arrive while they type.
+        if (this.isSsh() && addon._lineHasUnsubmittedInput?.()) {
           return finish()
         }
         // Start suppressing output before sending the integration command.
