@@ -124,6 +124,19 @@ export default class Sftp extends Component {
     ) {
       refs.get('term-' + this.props.tab.id)?.startupQueue?.retryShellIntegration?.()
     }
+    // cwd 可能在文件管理器不可见时就已到达（没有 cwd 变化事件，或当时还没
+    // inited 被 pendingCwd 吞掉），打开文件管理器时再对齐一次，避免面板停留
+    // 在连接时 getPwd 回落算出的目录上
+    if (
+      this.props.sftpPathFollowSsh &&
+      this.props.cwd &&
+      prevProps.pane !== this.props.pane &&
+      this.props.pane === paneMap.fileManager &&
+      this.state.inited &&
+      this.state.remotePath !== this.props.cwd
+    ) {
+      this.updateCwd(this.props.cwd)
+    }
     // A bastion gateway fixes the sftp channel state when it is opened, and
     // never reports OSC 633 cwd. Reopen the channel when the file manager is
     // shown so getPwd resolves the home for the terminal's current dir.
