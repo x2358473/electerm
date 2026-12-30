@@ -95,6 +95,7 @@ export class StartupQueue {
     this.expectTimeoutMs = expectTimeoutMs
     this.shellInjected = false
     this.shellType = null
+    this.lastInjectAttempt = null
     // The startup directory owns a short input hold: ordinary typing waits
     // behind the `cd`, authentication does not (see attach-addon-custom.js).
     this.inputGate = new StartupInputGate(addon => {
@@ -136,6 +137,7 @@ export class StartupQueue {
     this.timers.clear()
     this.queue = []
     this.running = false
+    this.lastInjectAttempt = null
   }
 
   // ---- host accessors ----
@@ -371,6 +373,7 @@ export class StartupQueue {
     // shell that is still booting, without waiting for its prompt.
     this.shellInjected = false
     this.shellType = null
+    this.lastInjectAttempt = null
     this.promptReadyAddon = null
     this.pendingUserInput = 0
     this.resetSubmissions()
@@ -1239,6 +1242,43 @@ export class StartupQueue {
         })
       })
     })
+  }
+
+  /**
+   * Bastion hosts may reject the auxiliary exec probe or swallow the
+   * connect-time script in their login menu, so no cwd ever arrives. Retry
+   * with the POSIX `sh` PS1 hook when the file manager opens without a cwd.
+   * Deliberately ignores `this.pendingUserInput` (which stays non-zero after
+   * navigating the bastion menu) and checks live input/auth state instead.
+   */
+  retryShellIntegration = () => {
+    const addon = this.addon
+    if (
+      this.shellInjected ||
+      !this.canInjectShellIntegration() ||
+      this.isClosed() ||
+      !addon ||
+      addon.disposed ||
+      this.pausedForPassword === addon ||
+      addon._passwordPromptDetected ||
+      addon._startupAuthInputActive ||
+      addon._isAuthPrompt?.() ||
+      addon._lineHasUnsubmittedInput?.() ||
+      (this.isRemoteShell() && isNetworkCliOutput(addon.getStartupOutput?.()))
+    ) {
+      return
+    }
+    const now = Date.now()
+    if (this.lastInjectAttempt !== null && now - this.lastInjectAttempt < 2000) {
+      return
+    }
+    this.lastInjectAttempt = now
+    addon.startOutputSuppression(2500, (confirmed) => {
+      if (!addon.disposed && confirmed && this.addon === addon) {
+        this.shellInjected = true
+      }
+    }, true)
+    addon._sendData(getShellIntegrationCommand('sh'), true)
   }
 }
 

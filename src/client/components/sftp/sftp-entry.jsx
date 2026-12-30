@@ -78,6 +78,14 @@ export default class Sftp extends Component {
   }
 
   componentDidUpdate (prevProps, prevState) {
+    // Bastion hosts may refuse the exec probe or swallow the connect-time
+    // injection in the asset menu. Retry before the pendingInit early return
+    // so the very first switch to the file manager triggers it.
+    const openedFileManager = (this.pendingInit && this.isActive()) ||
+      (prevProps.pane !== this.props.pane && this.props.pane === paneMap.fileManager)
+    if (openedFileManager && this.props.sftpPathFollowSsh && !this.props.cwd) {
+      refs.get('term-' + this.props.tab.id)?.startupQueue?.retryShellIntegration?.()
+    }
     if (this.pendingInit && this.isActive()) {
       const { sftpPathFollowSsh, cwd } = this.props
       this.initListings(sftpPathFollowSsh && cwd ? cwd : this.pendingCwd)
@@ -121,6 +129,26 @@ export default class Sftp extends Component {
     const followCwd = getFollowCwdUpdate(prevProps, this.props)
     if (followCwd) {
       this.updateCwd(followCwd)
+    }
+    // A bastion gateway fixes the sftp channel state when it is opened (e.g.
+    // in split view or before choosing a target server). Reopen once when
+    // switching to the file manager while stuck at '/'.
+    if (
+      !this.remoteResynced &&
+      this.state.remotePath === '/' &&
+      prevProps.pane !== this.props.pane &&
+      this.props.pane === paneMap.fileManager &&
+      this.state.inited &&
+      this.sftp &&
+      !(window.store.fileTransfers || []).some(
+        t => t.typeTo !== t.typeFrom && t.inited && t.pausing !== true
+      )
+    ) {
+      this.remoteResynced = true
+      this.setState({
+        remotePath: '',
+        remotePathTemp: ''
+      }, () => this.handleReloadRemoteSftp())
     }
   }
 
@@ -303,8 +331,8 @@ export default class Sftp extends Component {
     }
   }
 
-  getPwd = async (client) => {
-    if (this.props.sftpPathFollowSsh && this.props.cwd) {
+  getPwd = async (client, ignoreCwd = false) => {
+    if (!ignoreCwd && this.props.sftpPathFollowSsh && this.props.cwd) {
       return this.props.cwd
     }
     const home = await client.getHomeDir()
@@ -573,6 +601,7 @@ export default class Sftp extends Component {
     this.pendingInit = false
     this.pendingCwd = undefined
     if (reconnect) {
+      this.remoteResynced = false
       this.closeRemote()
       this.setState(state => ({
         remote: [],
@@ -989,7 +1018,7 @@ export default class Sftp extends Component {
   isListingCurrent = (type, request) => !this.disposed && this.requests[type] === request &&
     (!request?.paired || (this.requests.local === request && this.state.synchronizedBrowsing && !this.remoteOnly))
 
-  listDirectory = async (type, { path, home, item, returnList, activate, retry, paired }) => {
+  listDirectory = async (type, { path, home, item, returnList, activate, retry, paired, retryHome }) => {
     if (this.pendingInit) return
     const remote = type === typeMap.remote
     if (remote ? window.et.openFileSocket && !this.sessionEndpoint : !window.fs) return
@@ -1020,7 +1049,7 @@ export default class Sftp extends Component {
         if (!returnList && !isCurrent()) return
         // Panel paths already contain literal directory entries. Reinterpreting
         // /C:\notes here would change a Unix filename on navigation or refresh.
-        request.path ||= normalizeRemotePath(this.props.tab.startDirectory) || normalizeRemoteCwd(await this.getPwd(client))
+        request.path ||= (!retryHome && normalizeRemotePath(this.props.tab.startDirectory)) || normalizeRemoteCwd(await this.getPwd(client, retryHome))
       } else {
         request.path ||= (!home && this.getCwdLocal()) || this.getLocalHome()
       }
@@ -1123,6 +1152,18 @@ export default class Sftp extends Component {
     } catch (error) {
       if (returnList) throw error
       if (isCurrent()) {
+        if (
+          remote &&
+          !paired &&
+          !home &&
+          !retryHome &&
+          this.sftp &&
+          (!current || current === request.path) &&
+          /no such file/i.test(error?.message || '')
+        ) {
+          this.listDirectory(typeMap.remote, { home: true, retryHome: true })
+          return
+        }
         request.path = current
         if (paired) {
           const folder = localFiles ? `${e('remote')} ${path}` : `${e('local')} ${paired.localPath}`

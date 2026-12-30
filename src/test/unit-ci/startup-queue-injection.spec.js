@@ -456,3 +456,81 @@ describe('remote shell integration window', () => {
     queue.dispose()
   })
 })
+
+describe('bastion retryShellIntegration', () => {
+  const makeBastionQueue = async (t, extraAddon = {}, { probeResult = '' } = {}) => {
+    const { StartupQueue } = await loadQueue()
+    const writes = []
+    const addon = makeAddon()
+    addon._sendData = (data, startupWrite) => {
+      writes.push({ data, startupWrite })
+      addon.sent.push(data)
+    }
+    Object.assign(addon, extraAddon)
+    const queue = new StartupQueue({
+      attachAddon: addon,
+      props: { tab: { type: 'ssh' }, config: {}, sftpPathFollowSsh: true }
+    }, { detectRemoteShell: async () => probeResult })
+    t.after(() => queue.dispose())
+    return { queue, addon, writes }
+  }
+
+  test('retries with sh PS1 using startupWrite, confirms only on OSC 633, and ignores stale pendingUserInput', async (t) => {
+    const { queue, addon, writes } = await makeBastionQueue(t)
+    queue.pendingUserInput = 2 // user navigated bastion login menu
+
+    queue.retryShellIntegration()
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].startupWrite, true)
+    assert.match(writes[0].data, /633;P;Cwd=/)
+    assert.equal(addon.discardOnTimeout, true)
+    assert.equal(queue.shellInjected, false)
+
+    // Timeout / unconfirmed end keeps shellInjected false
+    addon.stopOutputSuppression(true, false)
+    assert.equal(queue.shellInjected, false)
+
+    // Advance past 2s throttle and retry again with OSC 633 confirmation
+    queue.lastInjectAttempt = Date.now() - 2001
+    queue.retryShellIntegration()
+    assert.equal(writes.length, 2)
+    addon.stopOutputSuppression(true, true)
+    assert.equal(queue.shellInjected, true)
+  })
+
+  test('throttles repeated retries within 2000ms', async (t) => {
+    const { queue, addon } = await makeBastionQueue(t)
+    t.mock.timers.enable({ apis: ['Date'] })
+    queue.retryShellIntegration()
+    assert.equal(addon.sent.length, 1)
+
+    t.mock.timers.tick(1999)
+    queue.retryShellIntegration()
+    assert.equal(addon.sent.length, 1)
+
+    t.mock.timers.tick(1)
+    queue.retryShellIntegration()
+    assert.equal(addon.sent.length, 2)
+  })
+
+  test('skips retry on unsubmitted input, auth prompts, or network CLI output', async (t) => {
+    const cases = [
+      { label: 'unsubmitted input', addon: { _lineHasUnsubmittedInput: () => true } },
+      { label: 'password prompt', addon: { _passwordPromptDetected: true } },
+      { label: 'startup auth input', addon: { _startupAuthInputActive: true } },
+      { label: 'auth prompt', addon: { _isAuthPrompt: () => true } },
+      { label: 'network CLI', addon: { getStartupOutput: () => 'Huawei Versatile Routing Platform Software\r\n<HUAWEI>' } }
+    ]
+    for (const c of cases) {
+      const { queue, addon } = await makeBastionQueue(t, c.addon)
+      queue.retryShellIntegration()
+      assert.deepEqual(addon.sent, [], c.label)
+      assert.equal(queue.shellInjected, false, c.label)
+    }
+
+    const paused = await makeBastionQueue(t)
+    paused.queue.pausedForPassword = paused.addon
+    paused.queue.retryShellIntegration()
+    assert.deepEqual(paused.addon.sent, [], 'pausedForPassword')
+  })
+})
